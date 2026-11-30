@@ -373,3 +373,121 @@
       when:
         - not (cluster_exists | bool)
         - cluster_node_plan | length > 0
+
+    - name: Get current cluster node names and management interfaces
+      netapp.ontap.na_ontap_rest_info:
+        hostname: "{{ ontap_hostname }}"
+        username: "{{ ontap_username }}"
+        password: "{{ ontap_password }}"
+        gather_subset:
+          - cluster/nodes
+        fields:
+          - name
+          - management_interfaces
+        https: true
+        validate_certs: false
+      register: cluster_nodes_current
+      when: cluster_node_plan | length > 0
+
+    - name: Build the node rename plan by matching management IPs
+      ansible.builtin.set_fact:
+        node_rename_plan: >-
+          {%- set current = (cluster_nodes_current.ontap_info['cluster/nodes'].records | default([])) -%}
+          {%- set plan = [] -%}
+          {%- for row in cluster_node_plan -%}
+          {%- set found = [] -%}
+          {%- for node in current -%}
+          {%- for mi in (node.management_interfaces | default([])) -%}
+          {%- if (mi.ip.address | default('')) == row.node_mgmt_ip -%}
+          {%- set _ = found.append(node) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {%- if found | length > 0 -%}
+          {%- set _ = plan.append({'uuid': found[0].uuid, 'current_name': found[0].name, 'desired_name': row.node_name}) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ plan }}
+      when: cluster_node_plan | length > 0
+
+    - name: Fail if a node_specs row's management IP was not found on the cluster
+      ansible.builtin.assert:
+        that:
+          - node_rename_plan | length == cluster_node_plan | length
+        fail_msg: >-
+          Could not match every node_specs row to a cluster node by
+          management IP. Expected {{ cluster_node_plan | length }} match(es),
+          found {{ node_rename_plan | default([]) | length }}.
+          node_specs IPs: {{ cluster_node_plan | map(attribute='node_mgmt_ip') | list }}.
+          Cluster node records: {{ cluster_nodes_current.ontap_info['cluster/nodes'].records | default([]) }}
+      when: cluster_node_plan | length > 0
+
+    - name: Rename cluster nodes to match node_specs
+      netapp.ontap.na_ontap_restit:
+        api: "cluster/nodes/{{ item.uuid }}"
+        method: PATCH
+        body:
+          name: "{{ item.desired_name }}"
+        hostname: "{{ ontap_hostname }}"
+        username: "{{ ontap_username }}"
+        password: "{{ ontap_password }}"
+        https: true
+        validate_certs: false
+      register: node_rename
+      until: node_rename is succeeded
+      retries: 18
+      delay: 10
+      ignore_errors: true
+      loop: "{{ node_rename_plan | default([]) }}"
+      loop_control:
+        label: "{{ item.current_name }} -> {{ item.desired_name }}"
+      when:
+        - cluster_node_plan | length > 0
+        - item.current_name != item.desired_name
+
+    - name: Wait for each node rename job to finish
+      netapp.ontap.na_ontap_restit:
+        api: "cluster/jobs/{{ item.response.job.uuid }}"
+        method: GET
+        hostname: "{{ ontap_hostname }}"
+        username: "{{ ontap_username }}"
+        password: "{{ ontap_password }}"
+        https: true
+        validate_certs: false
+      register: node_rename_job
+      until:
+        - node_rename_job is succeeded
+        - node_rename_job.response.state | default('') in ['success', 'failure']
+      retries: 30
+      delay: 5
+      loop: "{{ node_rename.results | default([]) | selectattr('response.job.uuid', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item.current_name }} -> {{ item.item.desired_name }}"
+
+    - name: Fail if any node rename failed
+      ansible.builtin.assert:
+        that:
+          - item.failed is not defined or not item.failed
+        fail_msg: >-
+          Rename {{ item.item.current_name }} -> {{ item.item.desired_name }} failed.
+          HTTP status: {{ item.status_code | default('n/a') }}.
+          ONTAP error: {{ (item.response | default({}, true)).error.code | default('n/a') }}
+          - {{ (item.response | default({}, true)).error.message | default(item.msg | default('no details available')) }}
+        quiet: true
+      loop: "{{ node_rename.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item.current_name }} -> {{ item.item.desired_name }}"
+
+    - name: Fail if any node rename job did not finish successfully
+      ansible.builtin.assert:
+        that:
+          - item.response.state | default('') == 'success'
+        fail_msg: >-
+          Rename job for {{ item.item.item.current_name }} ->
+          {{ item.item.item.desired_name }} ended in state
+          '{{ item.response.state | default('unknown') }}':
+          {{ item.response.message | default('') }}
+        quiet: true
+      loop: "{{ node_rename_job.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item.item.current_name }} -> {{ item.item.item.desired_name }}"
