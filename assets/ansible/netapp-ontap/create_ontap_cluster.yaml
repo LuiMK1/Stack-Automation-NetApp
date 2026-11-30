@@ -438,6 +438,7 @@
       retries: 18
       delay: 10
       ignore_errors: true
+      no_log: true
       loop: "{{ node_rename_plan | default([]) }}"
       loop_control:
         label: "{{ item.current_name }} -> {{ item.desired_name }}"
@@ -460,6 +461,7 @@
         - node_rename_job.response.state | default('') in ['success', 'failure']
       retries: 30
       delay: 5
+      no_log: true
       loop: "{{ node_rename.results | default([]) | selectattr('response.job.uuid', 'defined') | list }}"
       loop_control:
         label: "{{ item.item.current_name }} -> {{ item.item.desired_name }}"
@@ -469,6 +471,7 @@
         that:
           - item.failed is not defined or not item.failed
         fail_msg: "Rename {{ item.item.current_name }} -> {{ item.item.desired_name }} failed: {{ item.msg | default('') }}"
+        quiet: true
       loop: "{{ node_rename.results | default([]) | rejectattr('skipped', 'defined') | list }}"
       loop_control:
         label: "{{ item.item.current_name }} -> {{ item.item.desired_name }}"
