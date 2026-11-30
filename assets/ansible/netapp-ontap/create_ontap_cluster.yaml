@@ -438,7 +438,6 @@
       retries: 18
       delay: 10
       ignore_errors: true
-      no_log: true
       loop: "{{ node_rename_plan | default([]) }}"
       loop_control:
         label: "{{ item.current_name }} -> {{ item.desired_name }}"
@@ -461,7 +460,6 @@
         - node_rename_job.response.state | default('') in ['success', 'failure']
       retries: 30
       delay: 5
-      no_log: true
       loop: "{{ node_rename.results | default([]) | selectattr('response.job.uuid', 'defined') | list }}"
       loop_control:
         label: "{{ item.item.current_name }} -> {{ item.item.desired_name }}"
@@ -470,8 +468,26 @@
       ansible.builtin.assert:
         that:
           - item.failed is not defined or not item.failed
-        fail_msg: "Rename {{ item.item.current_name }} -> {{ item.item.desired_name }} failed: {{ item.msg | default('') }}"
+        fail_msg: >-
+          Rename {{ item.item.current_name }} -> {{ item.item.desired_name }} failed.
+          HTTP status: {{ item.status_code | default('n/a') }}.
+          ONTAP error: {{ (item.response | default({}, true)).error.code | default('n/a') }}
+          - {{ (item.response | default({}, true)).error.message | default(item.msg | default('no details available')) }}
         quiet: true
       loop: "{{ node_rename.results | default([]) | rejectattr('skipped', 'defined') | list }}"
       loop_control:
         label: "{{ item.item.current_name }} -> {{ item.item.desired_name }}"
+
+    - name: Fail if any node rename job did not finish successfully
+      ansible.builtin.assert:
+        that:
+          - item.response.state | default('') == 'success'
+        fail_msg: >-
+          Rename job for {{ item.item.item.current_name }} ->
+          {{ item.item.item.desired_name }} ended in state
+          '{{ item.response.state | default('unknown') }}':
+          {{ item.response.message | default('') }}
+        quiet: true
+      loop: "{{ node_rename_job.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item.item.current_name }} -> {{ item.item.item.desired_name }}"
