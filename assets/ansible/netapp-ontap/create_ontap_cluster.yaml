@@ -434,12 +434,8 @@
         https: true
         validate_certs: false
       register: node_rename
-      # Renames are async jobs and ONTAP allows only one at a time; retry while
-      # a previous rename is still in progress.
-      until: >-
-        node_rename is succeeded
-        or ('in progress' not in (node_rename.msg | default('') | string | lower))
-      retries: 12
+      until: node_rename is succeeded
+      retries: 18
       delay: 10
       ignore_errors: true
       loop: "{{ node_rename_plan | default([]) }}"
