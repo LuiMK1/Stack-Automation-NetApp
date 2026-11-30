@@ -433,9 +433,46 @@
         password: "{{ ontap_password }}"
         https: true
         validate_certs: false
+      register: node_rename
+      # Renames are async jobs and ONTAP allows only one at a time; retry while
+      # a previous rename is still in progress.
+      until: >-
+        node_rename is succeeded
+        or ('in progress' not in (node_rename.msg | default('') | string | lower))
+      retries: 12
+      delay: 10
+      ignore_errors: true
       loop: "{{ node_rename_plan | default([]) }}"
       loop_control:
         label: "{{ item.current_name }} -> {{ item.desired_name }}"
       when:
         - cluster_node_plan | length > 0
         - item.current_name != item.desired_name
+
+    - name: Wait for each node rename job to finish
+      netapp.ontap.na_ontap_restit:
+        api: "cluster/jobs/{{ item.response.job.uuid }}"
+        method: GET
+        hostname: "{{ ontap_hostname }}"
+        username: "{{ ontap_username }}"
+        password: "{{ ontap_password }}"
+        https: true
+        validate_certs: false
+      register: node_rename_job
+      until:
+        - node_rename_job is succeeded
+        - node_rename_job.response.state | default('') in ['success', 'failure']
+      retries: 30
+      delay: 5
+      loop: "{{ node_rename.results | default([]) | selectattr('response.job.uuid', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item.current_name }} -> {{ item.item.desired_name }}"
+
+    - name: Fail if any node rename failed
+      ansible.builtin.assert:
+        that:
+          - item.failed is not defined or not item.failed
+        fail_msg: "Rename {{ item.item.current_name }} -> {{ item.item.desired_name }} failed: {{ item.msg | default('') }}"
+      loop: "{{ node_rename.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.item.current_name }} -> {{ item.item.desired_name }}"
