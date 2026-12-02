@@ -214,7 +214,7 @@
         validate_certs: false
       register: cluster_ready
       until: cluster_ready is succeeded
-      retries: 12
+      retries: 30
       delay: 15
       when: not (cluster_exists | bool)
 
@@ -320,7 +320,7 @@
       until:
         - node_join_job is succeeded
         - node_join_job.response.state | default('') in ['success', 'failure']
-      retries: 90
+      retries: 180
       delay: 10
       when:
         - not (cluster_exists | bool)
@@ -353,7 +353,7 @@
       until: >-
         ((final_nodes.ontap_info['cluster/nodes'] | default({}, true)).records | default([])
          | selectattr('membership', 'equalto', 'member') | list | length) == cluster_node_plan | length
-      retries: 30
+      retries: 60
       delay: 20
       failed_when: false
       when:
